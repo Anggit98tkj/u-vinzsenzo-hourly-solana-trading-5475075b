@@ -21,8 +21,13 @@ horizon weighted most, and sizing by conviction divided by volatility
 under the cap. Incumbents get a hysteresis bonus so fees are only spent
 when a challenger is clearly better, and a held name that merely slips
 out of the top group is trimmed to a stub rather than sold outright.
-Total exposure follows market breadth, so a broad selloff is met mostly
-with cash. Between rotations, hourly risk exits cut a name down 10
+Total exposure follows market breadth and the chosen names' momentum
+strength, so a broad selloff is met mostly with cash while a narrow but
+strong tape still gets invested. Drift bands are fee aware and
+asymmetric: underweight cash is deployed at a 3 percent drift, trimming
+an overweight winner needs 5 percent, and halfway between rotations a
+buys only pass redeploys idle cash from risk exits toward the same
+targets. Between rotations, hourly risk exits cut a name down 10
 percent from cost, down 12 percent from its peak with short term momentum
 still falling, or down 8 percent in six hours. A portfolio drawdown
 brake steps exposure down at 6 and 10 percent drawdown and goes flat

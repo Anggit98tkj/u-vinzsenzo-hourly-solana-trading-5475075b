@@ -4,12 +4,16 @@ Idea, in one paragraph: the scored window is only about 72 hourly bars, so
 there is no room for a slow indicator to warm up and no room to churn. This
 bot therefore (1) takes an early, tilted exposure from the very first bar's
 own direction instead of sitting in cash while a lookback fills, (2) rotates
-every six hours toward the assets whose recent momentum is strongest per
-unit of their own hourly volatility, holding at most four names under the
-25 percent weight cap, (3) scales total exposure by market breadth so a
-broad selloff is met mostly with cash rather than with hope, and (4) checks
-every hour for positions that have broken down, exiting them between
-rotations. A portfolio drawdown brake cuts exposure in steps well before
+every twelve hours toward the assets whose recent momentum is strongest
+per unit of their own hourly volatility, holding at most five names under
+the 25 percent weight cap, with fee aware asymmetric drift bands (tight
+for deploying cash, wider for trimming winners) and a buys only cash
+deployment halfway between rotations so exit proceeds never sit idle,
+(3) scales total exposure by market breadth and by the chosen names'
+momentum strength, so a broad selloff is met mostly with cash rather
+than with hope while a narrow but strong tape still gets invested, and
+(4) checks every hour for positions that have broken down, exiting them
+between rotations. A portfolio drawdown brake cuts exposure in steps well before
 the 25 percent guardrail could come into view. Everything is a pure
 function of the bars seen so far: no clock, no randomness, no network.
 """
@@ -26,7 +30,9 @@ REBALANCE_EVERY = 12        # hours between rotations
 MAX_NAMES = 5              # concentrated, yet not hostage to one name
 WEIGHT_CAP = 0.24          # stay a touch under the 2500 bps cap
 WEIGHT_FLOOR = 0.08        # smallest target worth paying fees for
-TRADE_BAND = 0.08          # ignore weight drift smaller than this
+TRADE_BAND = 0.03          # fee-aware: a 3% drift is ~$300, round-trip
+                           # cost at 15 bps a side is under a dollar, so
+                           # tracking the target beats sitting underweight
 MIN_TRADE_USD = 30.0       # dust threshold, in quote currency
 STOP_LOSS = 0.10           # exit a name down this much from its cost
 TRAIL_DROP = 0.12          # exit after giving back this much from its peak
@@ -138,6 +144,14 @@ class Rotation:
         # riser in a falling market earns a probe, not a full book.
         breadth = len(eligible) / max(len(scored_rows), 1)
         exposure = 0.45 + 0.51 * breadth
+        # Breadth alone underinvests a narrow but strong tape: when the
+        # chosen names average better than +2% over six hours, earn up
+        # to 15 points more exposure, capped near fully invested. A
+        # weak or choppy tape (average at or below +2%) gets no bonus,
+        # so this never talks the bot out of its cash in a selloff.
+        avg_mom6 = sum(r[2] for r in chosen) / len(chosen)
+        exposure = min(0.97, exposure
+                       + min(0.15, max(0.0, (avg_mom6 - 0.02) * 2.0)))
         exposure *= self._exposure_scale(self._drawdown(state))
         if scored >= LATE_NO_NEW:
             exposure = min(exposure, 0.70)
@@ -236,7 +250,8 @@ class Rotation:
         return {"side": "sell", "symbol": symbol, "qty": qty,
                 "max_slippage_bps": tolerance}
 
-    def _move_toward(self, state, targets, band, buys_only=False):
+    def _move_toward(self, state, targets, band, buys_only=False,
+                     sell_band=None):
         """Orders that move current weights toward targets.
 
         Sells go first and alone: a sell's proceeds cannot fund a buy in
@@ -252,7 +267,7 @@ class Rotation:
                 order = self._sell_order(state, symbol, 1.0)
                 if order:
                     sells.append(order)
-            elif current - goal > band:
+            elif current - goal > (band if sell_band is None else sell_band):
                 order = self._sell_order(state, symbol, (current - goal) / current)
                 if order:
                     sells.append(order)
@@ -344,7 +359,24 @@ class Rotation:
             band = TRADE_BAND if (self.filled >= 8 or scored < 36) else 0.02
             if scored >= LATE_NO_NEW:
                 targets = {s: w for s, w in targets.items() if s in state.positions}
-            return self._move_toward(state, targets, band)
+            # Asymmetric bands: deploying underweight cash at a 3%
+            # drift is cheap and valuable, but trimming an overweight
+            # winner back to target mostly pays fees to sell strength,
+            # so sells need a wider 5% drift before they trigger.
+            return self._move_toward(state, targets, band,
+                                     sell_band=max(band, 0.05))
+
+        # Interim cash deployment, halfway between rotations: proceeds
+        # from a risk exit (or opening buys clipped by the impact cap)
+        # otherwise sit idle for up to twelve hours. Buys only, toward
+        # the same targets a rotation would set, so this never churns a
+        # position out; it only stops cash dragging in a rising tape.
+        # In a weak tape the targets themselves are small, so a
+        # deliberately cash-heavy book is left alone.
+        if (12 <= scored <= 60 and scored % REBALANCE_EVERY == 0
+                and state.equity > 0 and state.cash > 0.10 * state.equity):
+            targets = self._targets(state, scored)
+            return self._move_toward(state, targets, 0.02, buys_only=True)
 
         if scored == LATE_TRIM:
             weak = {}
